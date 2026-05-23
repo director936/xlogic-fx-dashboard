@@ -98,9 +98,54 @@
     border: 1px solid rgba(255,255,255,0.06);
     border-radius: 16px;
     padding: 24px;
-    transition: transform 0.2s, box-shadow 0.2s;
+    transition: transform 0.2s, box-shadow 0.2s, opacity 0.2s;
     position: relative;
     overflow: hidden;
+    user-select: none;
+  }
+
+  .edit-mode .card {
+    cursor: grab;
+    border: 1px dashed rgba(59,130,246,0.3);
+  }
+
+  .edit-mode .card:active {
+    cursor: grabbing;
+  }
+
+  .card.dragging {
+    opacity: 0.4;
+    transform: scale(0.95);
+  }
+
+  .card.drag-over {
+    border: 2px solid #3b82f6 !important;
+    transform: scale(1.02);
+  }
+
+  .lock-btn {
+    background: #1e293b;
+    border: 1px solid rgba(255,255,255,0.08);
+    color: #94a3b8;
+    padding: 6px 14px;
+    border-radius: 8px;
+    font-size: 13px;
+    cursor: pointer;
+    transition: all 0.2s;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+
+  .lock-btn:hover {
+    background: #334155;
+    color: #e2e8f0;
+  }
+
+  .lock-btn.unlocked {
+    background: rgba(59,130,246,0.15);
+    border-color: rgba(59,130,246,0.3);
+    color: #60a5fa;
   }
 
   .card:hover {
@@ -414,6 +459,7 @@
   <button data-sec="60" onclick="setInterval_(60)">1분</button>
   <button data-sec="600" onclick="setInterval_(600)">10분</button>
   <button onclick="refresh()" id="btnRefresh">지금 새로고침</button>
+  <button class="lock-btn" id="lockBtn" onclick="toggleLock()">🔒 <span id="lockText">고정</span></button>
 </div>
 
 <div class="refresh-bar"><div class="progress" id="progressBar"></div></div>
@@ -440,6 +486,8 @@ const I18N = {
     sell: '팔 때 (매입)',
     placeholder: '금액 입력',
     refresh: '지금 새로고침',
+    locked: '고정',
+    unlocked: '편집',
     interval: { 60: '1분', 300: '5분', 600: '10분' },
     footer: '데이터 출처: Open ExchangeRate API &nbsp;|&nbsp; 자동 갱신 활성화됨 &nbsp;|&nbsp; 무료 API 기준 일 1회 갱신',
     desc: {
@@ -460,6 +508,8 @@ const I18N = {
     sell: 'Sell (Bid)',
     placeholder: 'Enter amount',
     refresh: 'Refresh now',
+    locked: 'Locked',
+    unlocked: 'Edit',
     interval: { 60: '1 min', 300: '5 min', 600: '10 min' },
     footer: 'Source: Open ExchangeRate API &nbsp;|&nbsp; Auto-refresh enabled &nbsp;|&nbsp; Free API (daily update)',
     desc: {
@@ -488,6 +538,8 @@ const PAIRS = [
 ];
 
 const swapped = {};
+let cardOrder = JSON.parse(localStorage.getItem('fxCardOrder') || 'null') || [0,1,2,3,4,5];
+let isLocked = true;
 
 let prevRates = {};
 let rateHistory = {};
@@ -531,9 +583,11 @@ function swapPair(idx) {
 
 function renderCards(rates, skipHistory) {
   const now = prevRates;
-  let html = '<div class="grid">';
+  const contentEl = document.getElementById('content');
+  let html = `<div class="grid ${isLocked ? '' : 'edit-mode'}" id="cardGrid">`;
 
-  PAIRS.forEach((p, idx) => {
+  cardOrder.forEach(idx => {
+    const p = PAIRS[idx];
     const origKey = p.from + p.to;
     const isSwapped = !!swapped[origKey];
     const from = isSwapped ? p.to : p.from;
@@ -580,7 +634,7 @@ function renderCards(rates, skipHistory) {
     const calcDecimals = isKRW ? 0 : 4;
 
     html += `
-      <div class="card ${p.cls}">
+      <div class="card ${p.cls}" data-idx="${idx}" draggable="${!isLocked}">
         <div class="pair">
           <div class="flags">${FLAGS[from]}${FLAGS[to]}</div>
           <div class="pair-label">${from} / ${to}</div>
@@ -623,14 +677,134 @@ function renderCards(rates, skipHistory) {
 
   html += '</div>';
   document.getElementById('content').innerHTML = html;
+  if (!isLocked) attachDragEvents();
 }
 
 function updateStaticText() {
   document.getElementById('titleText').textContent = t('title');
   document.getElementById('footerText').innerHTML = t('footer');
   document.getElementById('btnRefresh').textContent = t('refresh');
+  document.getElementById('lockText').textContent = isLocked ? t('locked') : t('unlocked');
   document.querySelectorAll('.settings button[data-sec]').forEach(btn => {
     btn.textContent = t('interval')[btn.dataset.sec];
+  });
+}
+
+// --- Lock / Unlock ---
+function toggleLock() {
+  isLocked = !isLocked;
+  const btn = document.getElementById('lockBtn');
+  const lockText = document.getElementById('lockText');
+  if (isLocked) {
+    btn.classList.remove('unlocked');
+    btn.innerHTML = '🔒 <span id="lockText">' + t('locked') + '</span>';
+  } else {
+    btn.classList.add('unlocked');
+    btn.innerHTML = '🔓 <span id="lockText">' + t('unlocked') + '</span>';
+  }
+  if (lastRatesData) renderCards(lastRatesData, true);
+}
+
+// --- Drag & Drop (Desktop + Touch) ---
+let dragIdx = null;
+
+function attachDragEvents() {
+  const cards = document.querySelectorAll('.card[data-idx]');
+
+  cards.forEach(card => {
+    // Desktop drag
+    card.addEventListener('dragstart', e => {
+      dragIdx = parseInt(card.dataset.idx);
+      card.classList.add('dragging');
+      e.dataTransfer.effectAllowed = 'move';
+    });
+    card.addEventListener('dragend', () => {
+      card.classList.remove('dragging');
+      document.querySelectorAll('.card').forEach(c => c.classList.remove('drag-over'));
+      dragIdx = null;
+    });
+    card.addEventListener('dragover', e => {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      card.classList.add('drag-over');
+    });
+    card.addEventListener('dragleave', () => {
+      card.classList.remove('drag-over');
+    });
+    card.addEventListener('drop', e => {
+      e.preventDefault();
+      card.classList.remove('drag-over');
+      const toIdx = parseInt(card.dataset.idx);
+      if (dragIdx !== null && dragIdx !== toIdx) {
+        const fromPos = cardOrder.indexOf(dragIdx);
+        const toPos = cardOrder.indexOf(toIdx);
+        cardOrder.splice(fromPos, 1);
+        cardOrder.splice(toPos, 0, dragIdx);
+        localStorage.setItem('fxCardOrder', JSON.stringify(cardOrder));
+        if (lastRatesData) renderCards(lastRatesData, true);
+      }
+    });
+
+    // Touch drag
+    let touchStartY = 0, touchStartX = 0, touchClone = null, touchTarget = null;
+
+    card.addEventListener('touchstart', e => {
+      if (isLocked) return;
+      // Don't drag if touching input or button
+      if (e.target.closest('input, button, .swap-btn')) return;
+      touchTarget = card;
+      dragIdx = parseInt(card.dataset.idx);
+      const touch = e.touches[0];
+      touchStartX = touch.clientX;
+      touchStartY = touch.clientY;
+    }, { passive: true });
+
+    card.addEventListener('touchmove', e => {
+      if (isLocked || !touchTarget) return;
+      e.preventDefault();
+      const touch = e.touches[0];
+      if (!touchClone) {
+        touchClone = card.cloneNode(true);
+        touchClone.style.cssText = 'position:fixed;z-index:9999;pointer-events:none;opacity:0.8;width:' + card.offsetWidth + 'px;transform:rotate(2deg);';
+        document.body.appendChild(touchClone);
+        card.classList.add('dragging');
+      }
+      touchClone.style.left = (touch.clientX - card.offsetWidth / 2) + 'px';
+      touchClone.style.top = (touch.clientY - 40) + 'px';
+
+      // Find card under finger
+      document.querySelectorAll('.card').forEach(c => c.classList.remove('drag-over'));
+      const el = document.elementFromPoint(touch.clientX, touch.clientY);
+      const overCard = el ? el.closest('.card[data-idx]') : null;
+      if (overCard && overCard !== card) overCard.classList.add('drag-over');
+    }, { passive: false });
+
+    card.addEventListener('touchend', e => {
+      if (isLocked || !touchTarget) return;
+      if (touchClone) {
+        document.body.removeChild(touchClone);
+        touchClone = null;
+      }
+      card.classList.remove('dragging');
+
+      const touch = e.changedTouches[0];
+      const el = document.elementFromPoint(touch.clientX, touch.clientY);
+      const overCard = el ? el.closest('.card[data-idx]') : null;
+      if (overCard) {
+        const toIdx = parseInt(overCard.dataset.idx);
+        if (dragIdx !== null && dragIdx !== toIdx) {
+          const fromPos = cardOrder.indexOf(dragIdx);
+          const toPos = cardOrder.indexOf(toIdx);
+          cardOrder.splice(fromPos, 1);
+          cardOrder.splice(toPos, 0, dragIdx);
+          localStorage.setItem('fxCardOrder', JSON.stringify(cardOrder));
+          if (lastRatesData) renderCards(lastRatesData, true);
+        }
+      }
+      document.querySelectorAll('.card').forEach(c => c.classList.remove('drag-over'));
+      touchTarget = null;
+      dragIdx = null;
+    });
   });
 }
 
